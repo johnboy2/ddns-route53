@@ -698,8 +698,13 @@ where
 
     let mut result = Vec::<T>::new();
     for line in body.as_str().lines() {
-        trace!("web service result: {:?}", line);
-        match T::from_str(line) {
+        let line_stripped = line.trim();
+        if line_stripped.is_empty() {
+            continue; // Silently ignore
+        }
+
+        trace!("web service result: {:?}", line_stripped);
+        match T::from_str(line_stripped) {
             Ok(ip) => {
                 result.push(ip);
             }
