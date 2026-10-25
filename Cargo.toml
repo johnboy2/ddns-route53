@@ -17,6 +17,7 @@ aws-types = "1"
 clap = { version = "4", features = ["derive","wrap_help"] }
 encoding_rs = "0.8"
 fern = "0.7"
+fs-mistrust = "0.16"
 humantime = "2"
 idna = "1.1"
 igd-next = { version = "0.18", features = ["aio_tokio"] }

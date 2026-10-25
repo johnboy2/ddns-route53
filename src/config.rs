@@ -411,7 +411,7 @@ impl Config {
             Ok(maybe_file_path) => {
                 if let Some(file_path) = maybe_file_path {
                     let file_path_buf = file_path.to_path_buf();
-                    match load_config_file(file_path) {
+                    match load_config_file(&file_path) {
                         Ok(config) => {
                             maybe_file_config = Some(config);
                             result.config_file_path = Some(file_path_buf);
@@ -684,7 +684,7 @@ fn find_configuration_file(
     Ok(None)
 }
 
-fn load_config_file<'a>(path: Cow<'a, Path>) -> anyhow::Result<FileOptions> {
+fn load_config_file<'a>(path: &Cow<'a, Path>) -> anyhow::Result<FileOptions> {
     let fh = File::open(path.as_ref()).context("I/O error opening config file")?;
     let mut reader = BufReader::new(fh);
     let file_size = reader
@@ -720,6 +720,14 @@ fn load_config_file<'a>(path: Cow<'a, Path>) -> anyhow::Result<FileOptions> {
             return Err(anyhow!(
                 "config file: Cannot provide 'aws_profile' with 'aws_access_key_id'/'aws_secret_access_key'"
             ));
+        }
+
+        #[cfg(any(unix, windows))]
+        {
+            let readable_result = fs_mistrust::Mistrust::new().verifier().check(path);
+            if let Err(e) = readable_result {
+                return Err(anyhow!("config file: file path is too open: {e:?}"));
+            }
         }
     } else {
         if config_file.aws_secret_access_key.is_some() {
