@@ -15,5 +15,17 @@ ExecStart=/usr/local/bin/ddns-route53 -c /usr/local/etc/ddns-route53.conf
 User=ddns-user
 Environment=HOME=%h
 
+# The following are hardening options intended to make use of this tool safer
+# when running in a low-privilege context.
+# WARNING: These settings may require adjustment if using a plugin to determine
+# the local IPv4 or IPv6 address.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only  ; or =yes if creds live elsewhere
+PrivateTmp=true
+ReadWritePaths=/var/log/ddns-route53.log  ; wherever log_file lives, if any
+RestrictAddressFamilies=AF_INET AF_INET6  ; AF_UNIX on Unix if needed by a plugin
+CapabilityBoundingSet=
+
 [Install]
 WantedBy=multi-user.target
