@@ -805,9 +805,11 @@ fn build_command_object(plugin_command: &StringOrStringVec) -> anyhow::Result<Co
     }
 
     command_obj.stdout(Stdio::piped());
+
     #[cfg(windows)]
     {
-        command_obj.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command_obj.creation_flags(CREATE_NO_WINDOW);
     }
 
     Ok(command_obj)
