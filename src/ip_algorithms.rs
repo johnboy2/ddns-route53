@@ -777,17 +777,13 @@ fn build_command_object(plugin_command: &StringOrStringVec) -> anyhow::Result<Co
             }
             #[cfg(windows)]
             {
-                let shell =
-                    std::env::var_os("ComSpec").unwrap_or(std::ffi::OsString::from("cmd.exe"));
-                command_obj = Command::new(shell);
+                command_obj = Command::new("cmd.exe");
                 command_obj.arg("/C");
                 command_obj.raw_arg(std::ffi::OsString::from(s));
             }
             #[cfg(unix)]
             {
-                let shell =
-                    std::env::var_os("SHELL").unwrap_or(std::ffi::OsString::from("/bin/sh"));
-                command_obj = Command::new(shell);
+                command_obj = Command::new("/bin/sh");
                 command_obj.arg("-c");
                 command_obj.arg(s);
             }
