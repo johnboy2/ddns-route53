@@ -14,15 +14,14 @@ use std::time::Duration;
 use std::vec::Vec;
 
 use anyhow::{anyhow, Context};
-use encoding_rs::mem::decode_latin1;
-use encoding_rs::{DecoderResult, Encoding};
+use encoding_rs::{DecoderResult, Encoding, WINDOWS_1252};
 use igd_next::{aio::tokio::search_gateway, SearchOptions};
 use log::{debug, error, trace, warn};
 use mime::Mime;
 use netdev::{get_default_interface, Interface};
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
 use reqwest::redirect::Policy;
-use reqwest::{Client, ClientBuilder, Url};
+use reqwest::{Client, ClientBuilder, Response, Url};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -543,6 +542,45 @@ impl Display for AlgorithmSpecification {
     }
 }
 
+fn determine_web_service_document_encoding(
+    response: &Response,
+    default_encoding: Option<&'static Encoding>,
+) -> &'static Encoding {
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<Mime>().ok());
+    let encoding_name = content_type
+        .as_ref()
+        .and_then(|mime| mime.get_param("charset").map(|charset| charset.as_str()));
+
+    if let Some(name) = encoding_name {
+        if let Some(enc) = Encoding::for_label(name.as_bytes()) {
+            return enc;
+        } else {
+            warn!("Remote-specified encoding ({name}) is unsupported; ignoring")
+        }
+    } else {
+        debug!("No Content-Type header found, or did not contain a charset");
+    }
+
+    match default_encoding {
+        Some(enc) => {
+            debug!(
+                "Using configuration-provided default_encoding: {}",
+                enc.name()
+            );
+            enc
+        }
+        None => {
+            debug!("Using HTTP default encoding: iso-8859-1");
+            // WINDOWS_1252 is binary identical to ISO-8859-1.
+            WINDOWS_1252
+        }
+    }
+}
+
 // Helper to download a document from a URL
 async fn get_web_service_document<const WITH_REPLACEMENT: bool>(
     client: &Client,
@@ -600,38 +638,7 @@ async fn get_web_service_document<const WITH_REPLACEMENT: bool>(
     // data. Streaming the content first (to ensure it isn't too large) is a
     // reasonable mitigation.
 
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<Mime>().ok());
-    let encoding_name = content_type
-        .as_ref()
-        .and_then(|mime| mime.get_param("charset").map(|charset| charset.as_str()));
-
-    let encoding = if let Some(name) = encoding_name {
-        match Encoding::for_label(name.as_bytes()) {
-            Some(e) => Some(e),
-            None => {
-                return Err(anyhow!("unknown encoding: \"{name}\""))?;
-            }
-        }
-    } else {
-        debug!("No Content-Type header found, or did not contain a charset");
-        match default_encoding {
-            Some(e) => {
-                debug!(
-                    "Using configuration-provided default_encoding: {}",
-                    e.name()
-                );
-            }
-            None => {
-                debug!("Using HTTP default encoding: iso-8859-1");
-            }
-        }
-        default_encoding
-    };
-
+    let encoding = determine_web_service_document_encoding(&response, default_encoding);
     let mut body_binary = Vec::<u8>::new();
     if content_length != 0 {
         body_binary.reserve(content_length as usize);
@@ -651,33 +658,25 @@ async fn get_web_service_document<const WITH_REPLACEMENT: bool>(
         body_binary.extend_from_slice(item.as_ref());
     }
 
-    if let Some(encoding) = encoding {
-        if WITH_REPLACEMENT {
-            Ok(encoding
-                .decode_without_bom_handling(body_binary.as_slice())
-                .0
-                .to_string())
-        } else {
-            match encoding
-                .decode_without_bom_handling_and_without_replacement(body_binary.as_slice())
-            {
-                Some(r) => Ok(r.to_string()),
-                None => {
-                    error!(
-                        "web-service response could not be decoded; value: {:X?}",
-                        body_binary.as_slice()
-                    );
-                    Err(anyhow!(
-                        "failed to decode output with \"{}\"",
-                        encoding.name()
-                    ))
-                }
+    if WITH_REPLACEMENT {
+        Ok(encoding
+            .decode_without_bom_handling(body_binary.as_slice())
+            .0
+            .to_string())
+    } else {
+        match encoding.decode_without_bom_handling_and_without_replacement(body_binary.as_slice()) {
+            Some(r) => Ok(r.to_string()),
+            None => {
+                error!(
+                    "web-service response could not be decoded; value: {:X?}",
+                    body_binary.as_slice()
+                );
+                Err(anyhow!(
+                    "failed to decode output with \"{}\"",
+                    encoding.name()
+                ))
             }
         }
-    } else {
-        // Use the HTTP default (ISO 8859-1). Since every possible byte is translated one-for-one to a code-point,
-        // there is no possibility of a decoding failure here.
-        Ok(decode_latin1(body_binary.as_slice()).to_string())
     }
 }
 
