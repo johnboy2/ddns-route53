@@ -215,7 +215,7 @@ impl NumericFieldParameters for FieldUpdateTimeout {
     type OutputType = f64;
 
     fn name() -> &'static str {
-        "route53_update_timeout"
+        "update_timeout_seconds"
     }
     fn type_name_singular() -> &'static str {
         "a number"
@@ -233,7 +233,7 @@ impl NumericFieldParameters for FieldUpdatePollInterval {
     type OutputType = f64;
 
     fn name() -> &'static str {
-        "route53_update_poll_interval"
+        "update_poll_interval_seconds"
     }
     fn type_name_singular() -> &'static str {
         "a number"
