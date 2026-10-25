@@ -210,7 +210,8 @@ where
     true
 }
 
-fn _compare_add_to_change_set<IPTYPE>(
+#[inline]
+fn compare_add_to_change_set<IPTYPE>(
     config: &Config,
     desired_addresses: &HashSet<IPTYPE>,
     current_address_records: &Option<ResourceRecordSet>,
@@ -293,7 +294,7 @@ pub async fn update_host_addresses_if_different(
         let mut changes = Vec::<Change>::new();
 
         // Handle IPv4 addresses
-        _compare_add_to_change_set(
+        compare_add_to_change_set(
             config,
             &desired_addresses.v4,
             &current_address_records.v4,
@@ -304,7 +305,7 @@ pub async fn update_host_addresses_if_different(
         .context("error determining ipv4-specific changes")?;
 
         // Handle IPv6 addresses
-        _compare_add_to_change_set(
+        compare_add_to_change_set(
             config,
             &desired_addresses.v6,
             &current_address_records.v6,
