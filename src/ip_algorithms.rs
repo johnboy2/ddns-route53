@@ -878,7 +878,7 @@ fn decode_plugin_output(
             encoding.name()
         );
         decode_bytes_with_encoding(&data[bom_len_bytes..], encoding)
-    } else if UTF16_HIGH_BYTE_IDX < data.len() && data[UTF16_HIGH_BYTE_IDX] == 0 {
+    } else if 2 <= data.len() && data[UTF16_HIGH_BYTE_IDX] == 0 {
         debug!(
             "Found NULL-byte offset {UTF16_HIGH_BYTE_IDX} in plugin output; using encoding: {}",
             UTF16_NATIVE.name()
