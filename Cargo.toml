@@ -23,7 +23,7 @@ idna = "1.1"
 igd-next = { version = "0.18", features = ["aio_tokio"] }
 log = "0.4"
 mime = "0.3"
-netdev = "0.46"
+netdev = "0.47"
 process-wrap = { version = "9.1", features = ["tokio1"] }
 reqwest = { version = "0.13", default-features = false, features = ["http2","rustls","stream"] }
 rustls = "0.23"
