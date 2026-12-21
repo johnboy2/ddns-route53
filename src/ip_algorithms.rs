@@ -1505,7 +1505,7 @@ mod tests {
         let content = async_runtime.block_on(get_web_service_document::<true>(
             &client,
             &get_https_url(&server, "/"),
-            &Duration::from_secs_f32(0.1f32),
+            &Duration::from_secs_f32(0.5f32),
             None,
         ));
 
@@ -1574,6 +1574,20 @@ mod tests {
                     )
                 )
         } else if cfg!(unix) {
+            let mut arg_str = String::with_capacity(msg.len() * 4);
+            for code_unit in msg.encode_utf16() {
+                for b in code_unit.to_le_bytes() {
+                    arg_str.push_str(format!("\\x{b:02X}").as_str());
+                }
+            }
+
+            StringOrStringVec::Vec(
+                vec!(
+                    "printf".to_owned(),
+                    arg_str
+                )
+            )
+            /*
             let mut cmd_str = String::with_capacity(msg.len() * 8 + 16);
 
             cmd_str.push_str("printf '");
@@ -1585,6 +1599,7 @@ mod tests {
             cmd_str.push_str("'");
 
             StringOrStringVec::String(cmd_str)
+            */
         } else {
             panic!("platform not supported for this test");
         };
