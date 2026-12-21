@@ -22,8 +22,8 @@ idna = "1.1"
 igd-next = { version = "0.18", features = ["aio_tokio"] }
 log = "0.4"
 mime = "0.3"
-netdev = "0.47"
-process-wrap = { version = "9.1", features = ["tokio1"] }
+netdev = "0.48"
+process-wrap = { version = "11.1", features = ["tokio1"] }
 reqwest = { version = "0.13", default-features = false, features = ["http2","rustls","stream"] }
 rustls = "0.23"
 serde = { version = "1.0", features = ["derive"] }
@@ -43,11 +43,11 @@ native-decode = ["dep:iconv-native"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-iconv-native = { version = "0.1", optional = true }
+iconv-native = { version = "0.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = {
-    version = "0.61",
+    version = "0.101",
     features = [
         "Win32_Globalization",
         "Win32_System_Com",
