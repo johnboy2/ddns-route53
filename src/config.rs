@@ -21,14 +21,14 @@ use crate::ip_algorithms::AlgorithmSpecification;
 
 const DEFAULT_UPDATE_POLL_SECS: f64 = 30.0;
 const DEFAULT_UPDATE_TIMEOUT_SECS: f64 = 300.0;
-const DEFAULT_ROUTE53_TLL: i32 = 3600;
+const DEFAULT_ROUTE53_TTL: i32 = 3600;
 const DEFAULT_LOG_FILE_LEVEL: LevelFilter = LevelFilter::Info;
 const DEFAULT_LOG_FILE_LEVEL_OTHER: LevelFilter = LevelFilter::Off;
 const MAX_CONFIG_FILE_SIZE_BYTES: u64 = 65536;
 const MAX_UPDATE_POLL_SECONDS: f64 = 3600.0;
 const MAX_UPDATE_TIMEOUT_SECONDS: f64 = 86400.0;
-const MIN_UPDATE_POLL_SECONDS: f64 = 0.0;
-const MIN_UPDATE_TIMEOUT_SECONDS: f64 = 0.0;
+const MIN_UPDATE_POLL_SECONDS: f64 = 1.0;
+const MIN_UPDATE_TIMEOUT_SECONDS: f64 = 1.0;
 const MIN_TTL: i32 = 0;
 const MAX_TTL: i32 = 2147483647;
 
@@ -215,7 +215,7 @@ impl NumericFieldParameters for FieldUpdateTimeout {
     type OutputType = f64;
 
     fn name() -> &'static str {
-        "route53_update_timeout"
+        "update_timeout_seconds"
     }
     fn type_name_singular() -> &'static str {
         "a number"
@@ -233,7 +233,7 @@ impl NumericFieldParameters for FieldUpdatePollInterval {
     type OutputType = f64;
 
     fn name() -> &'static str {
-        "route53_update_poll_interval"
+        "update_poll_interval_seconds"
     }
     fn type_name_singular() -> &'static str {
         "a number"
@@ -411,7 +411,7 @@ impl Config {
             Ok(maybe_file_path) => {
                 if let Some(file_path) = maybe_file_path {
                     let file_path_buf = file_path.to_path_buf();
-                    match load_config_file(file_path) {
+                    match load_config_file(&file_path) {
                         Ok(config) => {
                             maybe_file_config = Some(config);
                             result.config_file_path = Some(file_path_buf);
@@ -487,7 +487,7 @@ impl Config {
         result.host_name_normalized = normalize_host_name(result.host_name.as_str())?.to_string();
 
         result.route53_record_ttl =
-            *take_first_defined!(aws_route53_record_ttl).unwrap_or(&DEFAULT_ROUTE53_TLL) as i64;
+            *take_first_defined!(aws_route53_record_ttl).unwrap_or(&DEFAULT_ROUTE53_TTL) as i64;
 
         result.update_timeout = Duration::from_secs_f64(
             *take_first_defined!(update_timeout_seconds).unwrap_or(&DEFAULT_UPDATE_TIMEOUT_SECS),
@@ -684,7 +684,7 @@ fn find_configuration_file(
     Ok(None)
 }
 
-fn load_config_file<'a>(path: Cow<'a, Path>) -> anyhow::Result<FileOptions> {
+fn load_config_file<'a>(path: &Cow<'a, Path>) -> anyhow::Result<FileOptions> {
     let fh = File::open(path.as_ref()).context("I/O error opening config file")?;
     let mut reader = BufReader::new(fh);
     let file_size = reader
@@ -720,6 +720,14 @@ fn load_config_file<'a>(path: Cow<'a, Path>) -> anyhow::Result<FileOptions> {
             return Err(anyhow!(
                 "config file: Cannot provide 'aws_profile' with 'aws_access_key_id'/'aws_secret_access_key'"
             ));
+        }
+
+        #[cfg(any(unix, windows))]
+        {
+            let readable_result = fs_mistrust::Mistrust::new().verifier().check(path);
+            if let Err(e) = readable_result {
+                return Err(anyhow!("config file: file path is too open: {e:?}"));
+            }
         }
     } else {
         if config_file.aws_secret_access_key.is_some() {

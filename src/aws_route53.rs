@@ -39,7 +39,10 @@ pub async fn find_zone_id(
                 }
             };
             if best_match_len < zone_name_normalized.len()
-                && host_is_in_domain_normalized(host_name_normalized.as_ref(), zone.name())
+                && host_is_in_domain_normalized(
+                    host_name_normalized.as_ref(),
+                    zone_name_normalized.as_ref(),
+                )
             {
                 // A new "best so far" has been found.
 
@@ -99,17 +102,19 @@ pub async fn get_resource_records(
         }
         match rrs.r#type {
             RrType::A => {
-                assert!(
-                    v4.is_none(),
-                    "received multiple 'A' records from Route53 (this should be impossible)"
-                );
+                if v4.is_some() {
+                    return Err(anyhow!(
+                        "received multiple 'A' records from Route53 (this should be impossible)"
+                    ));
+                }
                 v4 = Some(rrs);
             }
             RrType::Aaaa => {
-                assert!(
-                    v6.is_none(),
-                    "received multiple 'AAAA' records from Route53 (this should be impossible)"
-                );
+                if v6.is_some() {
+                    return Err(anyhow!(
+                        "received multiple 'AAAA' records from Route53 (this should be impossible)"
+                    ));
+                }
                 v6 = Some(rrs);
             }
             _ => {
@@ -205,7 +210,8 @@ where
     true
 }
 
-fn _compare_add_to_change_set<IPTYPE>(
+#[inline]
+fn compare_add_to_change_set<IPTYPE>(
     config: &Config,
     desired_addresses: &HashSet<IPTYPE>,
     current_address_records: &Option<ResourceRecordSet>,
@@ -288,7 +294,7 @@ pub async fn update_host_addresses_if_different(
         let mut changes = Vec::<Change>::new();
 
         // Handle IPv4 addresses
-        _compare_add_to_change_set(
+        compare_add_to_change_set(
             config,
             &desired_addresses.v4,
             &current_address_records.v4,
@@ -299,7 +305,7 @@ pub async fn update_host_addresses_if_different(
         .context("error determining ipv4-specific changes")?;
 
         // Handle IPv6 addresses
-        _compare_add_to_change_set(
+        compare_add_to_change_set(
             config,
             &desired_addresses.v6,
             &current_address_records.v6,

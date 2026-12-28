@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: [MIT] OR [Apache-2.0]
 
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::process::exit;
 use std::rc::Rc;
 use std::time::Instant;
 
-use log::{debug, error, info, trace, warn};
+use log::{debug, info, trace, warn};
 use tokio::task::{JoinHandle, LocalSet};
 
 mod addresses;
@@ -34,15 +33,18 @@ async fn main() -> anyhow::Result<()> {
             .expect("TOML-serialization of in-memory config should always succeed")
     );
 
-    let arc_config = Rc::new(config);
+    let rc_config = Rc::new(config);
+
+    // Install a default crypto provider. We do this here because it should happen exactly once.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let local_set = LocalSet::new();
 
     let fut_ipv4 = {
-        let arc_config = arc_config.clone();
+        let rc_config = rc_config.clone();
         local_set.spawn_local(async move {
             let time = Instant::now();
-            let algos: &[AlgorithmSpecification] = arc_config.ipv4_algorithms.as_ref();
+            let algos: &[AlgorithmSpecification] = rc_config.ipv4_algorithms.as_ref();
             let r =
                 AlgorithmSpecification::get_public_ip_address_for_algos::<Ipv4Addr>(algos).await;
             trace!(
@@ -53,10 +55,10 @@ async fn main() -> anyhow::Result<()> {
         })
     };
     let fut_ipv6 = {
-        let arc_config = arc_config.clone();
+        let rc_config = rc_config.clone();
         local_set.spawn_local(async move {
             let time = Instant::now();
-            let algos: &[AlgorithmSpecification] = arc_config.ipv6_algorithms.as_ref();
+            let algos: &[AlgorithmSpecification] = rc_config.ipv6_algorithms.as_ref();
             let r =
                 AlgorithmSpecification::get_public_ip_address_for_algos::<Ipv6Addr>(algos).await;
             trace!(
@@ -81,22 +83,22 @@ async fn main() -> anyhow::Result<()> {
     };
     let rc_r53 = Rc::new(r53);
 
-    let zone_id = match arc_config.route53_zone_id.as_ref() {
+    let zone_id = match rc_config.route53_zone_id.as_ref() {
         Some(zid) => {
             // Configuration or CLI gave us the zoneid; use the one we were given.
             zid.clone()
         }
         None => {
             // Zone ID was *NOT* provided -- so we must search for which zone to use
-            let arc_config = arc_config.clone();
+            let rc_config = rc_config.clone();
             let rc_r53 = rc_r53.clone();
             match local_set
                 .spawn_local(async move {
                     let time: Instant = Instant::now();
                     let zone_id_lookup_result = find_zone_id(
                         rc_r53.as_ref(),
-                        arc_config.host_name.as_str(),
-                        arc_config.host_name_normalized.as_str(),
+                        rc_config.host_name.as_str(),
+                        rc_config.host_name_normalized.as_str(),
                     )
                     .await;
                     trace!(
@@ -119,11 +121,11 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let fut_r53_addresses: JoinHandle<anyhow::Result<Route53AddressRecords>> = {
-        let arc_config = arc_config.clone();
+        let rc_config = rc_config.clone();
         let rc_r53 = rc_r53.clone();
         let zone_id = zone_id.clone();
         local_set.spawn_local(async move {
-            let config = arc_config.as_ref();
+            let config = rc_config.as_ref();
             let r53_ref = rc_r53.as_ref();
             let time: Instant = Instant::now();
             let rrs =
@@ -160,33 +162,30 @@ async fn main() -> anyhow::Result<()> {
     let update_time = Instant::now();
     match update_host_addresses_if_different(
         rc_r53.as_ref(),
-        arc_config.as_ref(),
+        rc_config.as_ref(),
         zone_id.as_str(),
         &addresses_current,
         &addresses_route53,
     )
     .await
     {
-        Ok(result) => {
-            match result {
-                UpdateHostResult::NotRequired => {
-                    info!("Update not required");
-                }
-                UpdateHostResult::UpdateSuccessful => {
-                    info!("Update successful");
-                    trace!(
-                        "Route53 update took {:.2} seconds",
-                        update_time.elapsed().as_secs_f32()
-                    );
-                }
-                UpdateHostResult::UpdateSkipped => {
-                    warn!("Update required, but skipped due to --no_update");
-                    exit(78); // Code matches the BSD definition for "EX_CONFIG".
-                }
+        Ok(result) => match result {
+            UpdateHostResult::NotRequired => {
+                info!("Update not required");
             }
-        }
+            UpdateHostResult::UpdateSuccessful => {
+                info!("Update successful");
+                trace!(
+                    "Route53 update took {:.2} seconds",
+                    update_time.elapsed().as_secs_f32()
+                );
+            }
+            UpdateHostResult::UpdateSkipped => {
+                warn!("Update required, but skipped due to --no_update");
+            }
+        },
         Err(e) => {
-            error!("Update failed: {e:#}")
+            return Err(anyhow::Error::msg(format!("Update failed: {e:#}")));
         }
     };
     trace!(

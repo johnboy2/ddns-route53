@@ -14,14 +14,14 @@ use std::time::Duration;
 use std::vec::Vec;
 
 use anyhow::{anyhow, Context};
-use encoding_rs::mem::decode_latin1;
-use encoding_rs::{DecoderResult, Encoding};
+use encoding_rs::{DecoderResult, Encoding, WINDOWS_1252};
 use igd_next::{aio::tokio::search_gateway, SearchOptions};
 use log::{debug, error, trace, warn};
 use mime::Mime;
 use netdev::{get_default_interface, Interface};
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
-use reqwest::{Client, ClientBuilder, Url};
+use reqwest::redirect::Policy;
+use reqwest::{Client, ClientBuilder, Response, Url};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -32,7 +32,7 @@ use crate::os_helpers::PlatformStringDecoder; // Import trait
 static DEFAULT_INTERFACE: LazyLock<Result<Interface, String>> =
     LazyLock::new(get_default_interface);
 static WEB_CLIENT: LazyLock<Result<Client, reqwest::Error>> =
-    LazyLock::new(|| ClientBuilder::new().build());
+    LazyLock::new(|| ClientBuilder::new().redirect(Policy::none()).build());
 
 const DEFAULT_ALGO_TIMEOUT_SECS: u64 = 10;
 const MAX_WEB_SERVICE_DOCUMENT_LENGTH: u64 = 65536;
@@ -542,6 +542,45 @@ impl Display for AlgorithmSpecification {
     }
 }
 
+fn determine_web_service_document_encoding(
+    response: &Response,
+    default_encoding: Option<&'static Encoding>,
+) -> &'static Encoding {
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<Mime>().ok());
+    let encoding_name = content_type
+        .as_ref()
+        .and_then(|mime| mime.get_param("charset").map(|charset| charset.as_str()));
+
+    if let Some(name) = encoding_name {
+        if let Some(enc) = Encoding::for_label(name.as_bytes()) {
+            return enc;
+        } else {
+            warn!("Remote-specified encoding ({name}) is unsupported; ignoring")
+        }
+    } else {
+        debug!("No Content-Type header found, or did not contain a charset");
+    }
+
+    match default_encoding {
+        Some(enc) => {
+            debug!(
+                "Using configuration-provided default_encoding: {}",
+                enc.name()
+            );
+            enc
+        }
+        None => {
+            debug!("Using HTTP default encoding: iso-8859-1");
+            // WINDOWS_1252 is binary identical to ISO-8859-1.
+            WINDOWS_1252
+        }
+    }
+}
+
 // Helper to download a document from a URL
 async fn get_web_service_document<const WITH_REPLACEMENT: bool>(
     client: &Client,
@@ -599,38 +638,7 @@ async fn get_web_service_document<const WITH_REPLACEMENT: bool>(
     // data. Streaming the content first (to ensure it isn't too large) is a
     // reasonable mitigation.
 
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<Mime>().ok());
-    let encoding_name = content_type
-        .as_ref()
-        .and_then(|mime| mime.get_param("charset").map(|charset| charset.as_str()));
-
-    let encoding = if let Some(name) = encoding_name {
-        match Encoding::for_label(name.as_bytes()) {
-            Some(e) => Some(e),
-            None => {
-                return Err(anyhow!("unknown encoding: \"{name}\""))?;
-            }
-        }
-    } else {
-        debug!("No Content-Type header found, or did not contain a charset");
-        match default_encoding {
-            Some(e) => {
-                debug!(
-                    "Using configuration-provided default_encoding: {}",
-                    e.name()
-                );
-            }
-            None => {
-                debug!("Using HTTP default encoding: iso-8859-1");
-            }
-        }
-        default_encoding
-    };
-
+    let encoding = determine_web_service_document_encoding(&response, default_encoding);
     let mut body_binary = Vec::<u8>::new();
     if content_length != 0 {
         body_binary.reserve(content_length as usize);
@@ -650,33 +658,25 @@ async fn get_web_service_document<const WITH_REPLACEMENT: bool>(
         body_binary.extend_from_slice(item.as_ref());
     }
 
-    if let Some(encoding) = encoding {
-        if WITH_REPLACEMENT {
-            Ok(encoding
-                .decode_without_bom_handling(body_binary.as_slice())
-                .0
-                .to_string())
-        } else {
-            match encoding
-                .decode_without_bom_handling_and_without_replacement(body_binary.as_slice())
-            {
-                Some(r) => Ok(r.to_string()),
-                None => {
-                    error!(
-                        "web-service response could not be decoded; value: {:X?}",
-                        body_binary.as_slice()
-                    );
-                    Err(anyhow!(
-                        "failed to decode output with \"{}\"",
-                        encoding.name()
-                    ))
-                }
+    if WITH_REPLACEMENT {
+        Ok(encoding
+            .decode_without_bom_handling(body_binary.as_slice())
+            .0
+            .to_string())
+    } else {
+        match encoding.decode_without_bom_handling_and_without_replacement(body_binary.as_slice()) {
+            Some(r) => Ok(r.to_string()),
+            None => {
+                error!(
+                    "web-service response could not be decoded; value: {:X?}",
+                    body_binary.as_slice()
+                );
+                Err(anyhow!(
+                    "failed to decode output with \"{}\"",
+                    encoding.name()
+                ))
             }
         }
-    } else {
-        // Use the HTTP default (ISO 8859-1). Since every possible byte is translated one-for-one to a code-point,
-        // there is no possibility of a decoding failure here.
-        Ok(decode_latin1(body_binary.as_slice()).to_string())
     }
 }
 
@@ -697,8 +697,13 @@ where
 
     let mut result = Vec::<T>::new();
     for line in body.as_str().lines() {
-        trace!("web service result: {:?}", line);
-        match T::from_str(line) {
+        let line_stripped = line.trim();
+        if line_stripped.is_empty() {
+            continue; // Silently ignore
+        }
+
+        trace!("web service result: {:?}", line_stripped);
+        match T::from_str(line_stripped) {
             Ok(ip) => {
                 result.push(ip);
             }
@@ -776,17 +781,13 @@ fn build_command_object(plugin_command: &StringOrStringVec) -> anyhow::Result<Co
             }
             #[cfg(windows)]
             {
-                let shell =
-                    std::env::var_os("ComSpec").unwrap_or(std::ffi::OsString::from("cmd.exe"));
-                command_obj = Command::new(shell);
+                command_obj = Command::new("cmd.exe");
                 command_obj.arg("/C");
                 command_obj.raw_arg(std::ffi::OsString::from(s));
             }
             #[cfg(unix)]
             {
-                let shell =
-                    std::env::var_os("SHELL").unwrap_or(std::ffi::OsString::from("/bin/sh"));
-                command_obj = Command::new(shell);
+                command_obj = Command::new("/bin/sh");
                 command_obj.arg("-c");
                 command_obj.arg(s);
             }
@@ -808,9 +809,11 @@ fn build_command_object(plugin_command: &StringOrStringVec) -> anyhow::Result<Co
     }
 
     command_obj.stdout(Stdio::piped());
+
     #[cfg(windows)]
     {
-        command_obj.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command_obj.creation_flags(CREATE_NO_WINDOW);
     }
 
     Ok(command_obj)
@@ -875,7 +878,7 @@ fn decode_plugin_output(
             encoding.name()
         );
         decode_bytes_with_encoding(&data[bom_len_bytes..], encoding)
-    } else if UTF16_HIGH_BYTE_IDX < data.len() && data[UTF16_HIGH_BYTE_IDX] == 0 {
+    } else if 2 <= data.len() && data[UTF16_HIGH_BYTE_IDX] == 0 {
         debug!(
             "Found NULL-byte offset {UTF16_HIGH_BYTE_IDX} in plugin output; using encoding: {}",
             UTF16_NATIVE.name()
@@ -1018,6 +1021,37 @@ where
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    static WEB_CLIENT_IGNORES_BAD_CERTS: LazyLock<Result<Client, reqwest::Error>> =
+        LazyLock::new(|| {
+            // SAFETY: Although this client needs a crypto provider, it's also possible that one
+            // was already configured. (If so, this fails with an Err containing the existing
+            // provider.)
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+            ClientBuilder::new()
+                .redirect(Policy::none())
+                .danger_accept_invalid_certs(true)
+                .build()
+        });
+
+    fn get_url(server: &MockServer, suffix: &str, https: bool) -> Url {
+        let base_result = server.url(suffix);
+        let proto_result = if https {
+            base_result.replace("http://", "https://")
+        } else {
+            base_result.replace("https://", "http://")
+        };
+        Url::parse(proto_result.as_str()).unwrap()
+    }
+
+    fn get_http_url(server: &MockServer, suffix: &str) -> Url {
+        get_url(server, suffix, false)
+    }
+
+    fn get_https_url(server: &MockServer, suffix: &str) -> Url {
+        get_url(server, suffix, true)
+    }
 
     use httpmock::prelude::*;
     use ipnet::{IpAdd, IpSub, Ipv4Net, Ipv6Net};
@@ -1244,7 +1278,6 @@ mod tests {
                 .header("content-type", "text/html")
                 .body("<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>\n");
         });
-        let url = &server.url("/");
 
         let client = (*WEB_CLIENT).as_ref().unwrap();
 
@@ -1257,7 +1290,7 @@ mod tests {
             let content = async_runtime
                 .block_on(get_web_service_document::<false>(
                     client,
-                    &Url::parse(url.as_ref()).unwrap(),
+                    &get_http_url(&server, "/"),
                     &Duration::from_secs(30),
                     encoding,
                 ))
@@ -1308,7 +1341,7 @@ mod tests {
             let content = async_runtime
                 .block_on(get_web_service_document::<false>(
                     client,
-                    &Url::parse(server.url(test_path).as_ref()).unwrap(),
+                    &get_http_url(&server, test_path),
                     &Duration::from_secs(30),
                     None,
                 ))
@@ -1338,13 +1371,12 @@ mod tests {
                 .delay(Duration::from_secs(10))
                 .body("<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>\n");
         });
-        let url = &server.url("/");
 
         let client = (*WEB_CLIENT).as_ref().unwrap();
 
         let content = async_runtime.block_on(get_web_service_document::<true>(
             client,
-            &Url::parse(url.as_ref()).unwrap(),
+            &get_http_url(&server, "/"),
             &Duration::from_secs_f32(0.1f32),
             None,
         ));
@@ -1377,13 +1409,12 @@ mod tests {
                 .header("content-type", "text/html")
                 .body("<HTML><HEAD><TITLE>404</TITLE></HEAD><BODY>Not found</BODY></HTML>\n");
         });
-        let url = &server.url("/");
 
         let client = (*WEB_CLIENT).as_ref().unwrap();
 
         let content = async_runtime.block_on(get_web_service_document::<true>(
             client,
-            &Url::parse(url.as_ref()).unwrap(),
+            &get_http_url(&server, "/"),
             &Duration::from_secs_f32(0.1f32),
             None,
         ));
@@ -1428,13 +1459,12 @@ mod tests {
                 .header("content-type", "text/html")
                 .body(response_data);
         });
-        let url = &server.url("/");
 
         let client = (*WEB_CLIENT).as_ref().unwrap();
 
         let content = async_runtime.block_on(get_web_service_document::<true>(
             client,
-            &Url::parse(url.as_ref()).unwrap(),
+            &get_http_url(&server, "/"),
             &Duration::from_secs_f32(0.1f32),
             None,
         ));
@@ -1449,6 +1479,45 @@ mod tests {
         assert!(
             msg.contains("Content-Length") && msg.contains(") too long (max="),
             "msg={msg:?}"
+        );
+
+        weg_page_mock.assert();
+    }
+
+    #[test]
+    fn test_web_services_https() {
+        let async_runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .unwrap();
+
+        let server = MockServer::start();
+        let weg_page_mock = server.mock(|when, then| {
+            when.method(GET).path("/");
+            then.status(200)
+                .header("Content-Type", "text/html")
+                .body("<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>\n");
+        });
+
+        let client = (*WEB_CLIENT_IGNORES_BAD_CERTS).as_ref().unwrap();
+
+        let content = async_runtime.block_on(get_web_service_document::<true>(
+            &client,
+            &get_https_url(&server, "/"),
+            &Duration::from_secs_f32(0.5f32),
+            None,
+        ));
+
+        assert!(
+            content.is_ok(),
+            "expected content; got instead: {:?}",
+            content.unwrap_err()
+        );
+        let content: String = content.unwrap();
+        assert!(
+            content.contains("<BODY>Success</BODY>"),
+            "content={content:?}"
         );
 
         weg_page_mock.assert();
@@ -1505,6 +1574,20 @@ mod tests {
                     )
                 )
         } else if cfg!(unix) {
+            let mut arg_str = String::with_capacity(msg.len() * 4);
+            for code_unit in msg.encode_utf16() {
+                for b in code_unit.to_le_bytes() {
+                    arg_str.push_str(format!("\\x{b:02X}").as_str());
+                }
+            }
+
+            StringOrStringVec::Vec(
+                vec!(
+                    "printf".to_owned(),
+                    arg_str
+                )
+            )
+            /*
             let mut cmd_str = String::with_capacity(msg.len() * 8 + 16);
 
             cmd_str.push_str("printf '");
@@ -1516,6 +1599,7 @@ mod tests {
             cmd_str.push_str("'");
 
             StringOrStringVec::String(cmd_str)
+            */
         } else {
             panic!("platform not supported for this test");
         };
