@@ -2,7 +2,7 @@
 name = "ddns-route53"
 description = "DDNS client for (AWS) Route53"
 keywords = ["DDNS", "Route53"]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/johnboy2/ddns-route53"
